@@ -113,10 +113,16 @@ const ORG_HEADERS = [
 const ASSET_CREATE_HEADERS = [
   "Organization (Name – Street)",  // resolves to organization_uid + used as x-organization
   "Asset Name",                    // -> asset_name
-  "Manufacturer",                  // -> custom field "Manufacturer"
-  "Model",                         // -> custom field "Model"
+  "Manufacturer",                  // -> CF "Manufacturer"
+  "Model",                         // -> CF "Model"
   "Serial #",                      // -> asset_serial_number
   "Equipment Type",                // -> asset_category (UID preferred)
+  "Owned by Customer",             // -> owned_by_customer (Y/N -> true/false)
+  "Location",                      // -> CF "Location" (asset_location_1)
+  "Belt Type & Quantity",          // -> CF "Belt Type & Quantity"
+  "Filter Type & Quantity",        // -> CF "Filter Type & Quantity"
+  "Date Manufactured",             // -> CF "Date Manufactured" (YYYY-MM-DD)
+  "Installed by us",               // -> CF "Installed By Us (Y/N)" (Y/N)
   "Inspection Form",               // -> asset_inspection_form (by name)
   "RESULT_status",
   "RESULT_asset_uid",
@@ -146,7 +152,7 @@ const ASSETS_ALL_HEADERS = [
   "location_street","location_city","location_state","location_zip","location_country",
 
   // custom fields of interest
-  "cf_manufacturer","cf_model","cf_installed_by_us",
+  "cf_manufacturer","cf_model","cf_installed_by_us","cf_location","cf_belt_type_quantity","cf_filter_type_quantity","cf_date_manufactured",
 
   // inspection form
   "inspection_form_uid","inspection_form_name",
@@ -422,6 +428,11 @@ function mapAssetAll_(a) {
   const model        = pickCF_(cfs, ["Model"])        || cfi.asset_model_1 || "";
   const installedBy  = pickCF_(cfs, ["Installed By Us (Y/N)","Installed By Us"]) || cfi.asset_installed_by_us__y_n__1 || "";
 
+  const cf_location  = pickCF_(cfs, ["Location"]) || cfi.asset_location_1 || "";
+  const cf_belt      = pickCF_(cfs, ["Belt Type & Quantity"]) || cfi.asset_belt_type___quantity_1 || "";
+  const cf_filter    = pickCF_(cfs, ["Filter Type & Quantity"]) || cfi.asset_filter_type___quantity_1 || "";
+  const cf_date_manu = pickCF_(cfs, ["Date Manufactured"]) || cfi.asset_date_manufactured_1 || "";
+
   const insp = a.asset_inspection_form || {};
   const createdBy = a.created_by || {};
   const createdByName = [createdBy.first_name, createdBy.last_name].filter(Boolean).join(" ");
@@ -463,6 +474,10 @@ function mapAssetAll_(a) {
     cf_manufacturer: val(manufacturer),
     cf_model: val(model),
     cf_installed_by_us: val(installedBy),
+    cf_location: val(cf_location),
+    cf_belt_type_quantity: val(cf_belt),
+    cf_filter_type_quantity: val(cf_filter),
+    cf_date_manufactured: val(cf_date_manu),
 
     inspection_form_uid: val(insp.asset_form_uid || insp.inspection_form_uid || ""),
     inspection_form_name: val(insp.asset_form_name || insp.inspection_form_name || ""),
@@ -519,6 +534,8 @@ function applyAssetCreateValidations_(sh) {
   const orgCol  = headers.indexOf("Organization (Name – Street)") + 1;
   const typeCol = headers.indexOf("Equipment Type") + 1;
   const inspCol = headers.indexOf("Inspection Form") + 1;
+  const ownCol  = headers.indexOf("Owned by Customer") + 1;
+  const instCol = headers.indexOf("Installed by us") + 1;
 
   const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
   if (orgCol > 0) {
@@ -533,10 +550,13 @@ function applyAssetCreateValidations_(sh) {
   }
   if (inspCol > 0) {
     const inspRange = lists.getRange("F2:F");
-    // allow blank selection; keep values constrained to the fixed list
     sh.getRange(2, inspCol, sh.getMaxRows(), 1)
-      .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(inspRange, true).setAllowInvalid(true).build());
+      .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(inspRange, true).setAllowInvalid(false).build());
   }
+  // Y/N lists
+  const ynValidation = SpreadsheetApp.newDataValidation().requireValueInList(["Y","N"], true).setAllowInvalid(false).build();
+  if (ownCol > 0) sh.getRange(2, ownCol, sh.getMaxRows(), 1).setDataValidation(ynValidation);
+  if (instCol > 0) sh.getRange(2, instCol, sh.getMaxRows(), 1).setDataValidation(ynValidation);
 }
 function assetsValidateSheet() {
   const sh = getOrCreateSheet_(ZUPER.SHEET_ASSETS);
@@ -596,6 +616,12 @@ function createAssetRows_(sh, rowStart, rowEnd) {
   const modelCol = headers.indexOf("Model") + 1;
   const serialCol= headers.indexOf("Serial #") + 1;
   const typeCol  = headers.indexOf("Equipment Type") + 1;
+  const ownCol   = headers.indexOf("Owned by Customer") + 1;
+  const locCol   = headers.indexOf("Location") + 1;
+  const beltCol  = headers.indexOf("Belt Type & Quantity") + 1;
+  const filtCol  = headers.indexOf("Filter Type & Quantity") + 1;
+  const dateCol  = headers.indexOf("Date Manufactured") + 1;
+  const instCol  = headers.indexOf("Installed by us") + 1;
   const inspCol  = headers.indexOf("Inspection Form") + 1;
 
   for (let r = rowStart; r <= rowEnd; r++) {
@@ -610,7 +636,14 @@ function createAssetRows_(sh, rowStart, rowEnd) {
     const model        = String(rowVals[modelCol - 1] || "").trim();
     const serial       = String(rowVals[serialCol - 1] || "").trim();
     const catName      = String(rowVals[typeCol - 1] || "").trim();
-    const inspName     = inspCol > 0 ? String(rowVals[inspCol - 1] || "").trim() : "";
+
+    const ownYN       = ownCol  > 0 ? String(rowVals[ownCol  - 1] || "").trim().toUpperCase() : "";
+    const location    = locCol  > 0 ? String(rowVals[locCol  - 1] || "").trim() : "";
+    const belt        = beltCol > 0 ? String(rowVals[beltCol - 1] || "").trim() : "";
+    const filter      = filtCol > 0 ? String(rowVals[filtCol - 1] || "").trim() : "";
+    const dateManuRaw = dateCol > 0 ? rowVals[dateCol - 1] : "";
+    const instYN      = instCol > 0 ? String(rowVals[instCol - 1] || "").trim().toUpperCase() : "";
+    const inspName    = inspCol > 0 ? String(rowVals[inspCol - 1] || "").trim() : "";
 
     const errs = [];
     if (!orgDisplay) errs.push("Organization");
@@ -642,13 +675,19 @@ function createAssetRows_(sh, rowStart, rowEnd) {
       property_uid: propUid,
       property_name: propName,
       cf_manufacturer: manufacturer,
-      cf_model: model
+      cf_model: model,
+      owned_by_customer: ynToBool_(ownYN),
+      cf_location: location,
+      cf_belt_type_qty: belt,
+      cf_filter_type_qty: filter,
+      cf_date_manufactured: toYMD_(dateManuRaw),
+      cf_installed_by_us: ynYN_(instYN) // send "Y" or "N" for CF label
     };
 
     // Attempt POST with several inspection-form shapes (name-first)
     const orgHeaderForThisRow = org.uid || cfg.org || "";
     const tryForms = {
-      uid: inspUidByName.get(inspName) || "",    // likely blank (we only have names)
+      uid: "",                 // we only have names in the dropdown today
       name: inspName || ""
     };
 
@@ -694,14 +733,7 @@ function postAssetWithFallbacks_(cfg, orgHeader, base, forms) {
     bodies.push({ body: { asset: cleanupEmpty_(a3) }, tag: "string:name" });
   }
 
-  // 4) If we ever have a UID, try object {asset_form_uid}
-  if (forms.uid) {
-    const a4 = deepClone_(baseAsset);
-    a4.asset_inspection_form = { asset_form_uid: forms.uid };
-    bodies.push({ body: { asset: cleanupEmpty_(a4) }, tag: "obj:uid" });
-  }
-
-  // 5) As last resort: no inspection form
+  // 4) As last resort: no inspection form
   bodies.push({ body: { asset: cleanupEmpty_(deepClone_(baseAsset)) }, tag: "no-form" });
 
   let lastErr = null;
@@ -718,23 +750,32 @@ function postAssetWithFallbacks_(cfg, orgHeader, base, forms) {
 
 function composeBaseAsset_(o) {
   const custom_fields = [];
+  // existing CFs
   if (o.cf_manufacturer) custom_fields.push({ label: "Manufacturer", value: o.cf_manufacturer });
   if (o.cf_model)        custom_fields.push({ label: "Model",        value: o.cf_model });
+
+  // new CFs requested
+  if (o.cf_location)           custom_fields.push({ label: "Location", value: o.cf_location });                             // -> asset_location_1
+  if (o.cf_belt_type_qty)      custom_fields.push({ label: "Belt Type & Quantity", value: o.cf_belt_type_qty });           // -> asset_belt_type___quantity_1
+  if (o.cf_filter_type_qty)    custom_fields.push({ label: "Filter Type & Quantity", value: o.cf_filter_type_qty });       // -> asset_filter_type___quantity_1
+  if (o.cf_date_manufactured)  custom_fields.push({ label: "Date Manufactured", value: o.cf_date_manufactured });          // -> asset_date_manufactured_1 (DATE)
+  if (o.cf_installed_by_us)    custom_fields.push({ label: "Installed By Us (Y/N)", value: o.cf_installed_by_us });        // -> asset_installed_by_us__y_n__1
 
   const asset = cleanupEmpty_({
     asset_code: o.asset_code,
     asset_name: o.asset_name,
     asset_serial_number: o.asset_serial_number,
     asset_category: o.asset_category,
-    organization: o.organization_uid,          // some tenants ignore body; header controls org
-    property: o.property_uid || o.property_name, // send UID if we have it; name as fallback
-    property_uid: o.property_uid,               // alternate key, just in case
+    organization: o.organization_uid,              // some tenants ignore body; header controls org
+    property: o.property_uid || o.property_name,   // send UID if we have it; name as fallback
+    property_uid: o.property_uid,
+    owned_by_customer: typeof o.owned_by_customer === "boolean" ? o.owned_by_customer : undefined,
     custom_fields: custom_fields.length ? custom_fields : undefined
   });
   return asset;
 }
 
-/** Fetch any property for an organization (cached) */
+/** Property lookup (cached) */
 function getFirstPropertyForOrgCached_(cfg, orgUid) {
   if (!orgUid) return null;
   if (PROPERTY_CACHE.has(orgUid)) return PROPERTY_CACHE.get(orgUid);
@@ -756,7 +797,6 @@ function fetchFirstPropertyForOrg_(cfg, orgUid) {
       property_name: String(p.property_name || p.name || "").trim()
     };
   } catch (e) {
-    // If the endpoint name ever differs, silently return null and creation will proceed without property
     return null;
   }
 }
@@ -1010,3 +1050,20 @@ function cleanupEmpty_(obj) {
   return out;
 }
 function deepClone_(o){ return JSON.parse(JSON.stringify(o)); }
+function ynToBool_(s){ if (!s) return undefined; return String(s).toUpperCase() === "Y" ? true : String(s).toUpperCase() === "N" ? false : undefined; }
+function ynYN_(s){ if (!s) return ""; return String(s).toUpperCase() === "Y" ? "Y" : String(s).toUpperCase() === "N" ? "N" : ""; }
+function toYMD_(v){
+  if (!v && v !== 0) return "";
+  try {
+    if (Object.prototype.toString.call(v) === "[object Date]" && !isNaN(v)) {
+      const y = v.getFullYear();
+      const m = ("0" + (v.getMonth() + 1)).slice(0-2);
+      const d = ("0" + v.getDate()).slice(0-2);
+      return `${y}-${("0"+(v.getMonth()+1)).slice(-2)}-${("0"+v.getDate()).slice(-2)}`;
+    }
+    const d = new Date(v);
+    if (!isNaN(d)) return `${d.getFullYear()}-${("0"+(d.getMonth()+1)).slice(-2)}-${("0"+d.getDate()).slice(-2)}`;
+  } catch(e){}
+  // if parsing fails, pass through as-is so API can attempt to coerce
+  return String(v);
+}
