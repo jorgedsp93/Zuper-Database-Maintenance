@@ -88,6 +88,38 @@ const INSPECTION_FORM_NAMES = [
   "Boiler Inspection form"
 ];
 
+/** STATIC: Equipment Types – fixed list provided */
+const EQUIPMENT_TYPE_NAMES = [
+  "Boiler",
+  "Fan Coil Unit",
+  "Roof Supply Fan",
+  "Thermostatic Mixing Valve",
+  "Refrigerated Rack",
+  "Unit Heater",
+  "Grease Tray",
+  "Chiller",
+  "Humidifier",
+  "Air Conditioner - Package",
+  "Condenser",
+  "Exhaust Fan",
+  "Roof Top Unit",
+  "Miscellaneous",
+  "Make-Up Air Unit",
+  "Condensing Unit",
+  "Air Conditioner - Ductless",
+  "Refrigeration",
+  "Air Handler",
+  "Evaporator Coil",
+  "Tube Heater",
+  "Unknown",
+  "Air Conditioner - Split Un",
+  "Ventilator- ERV",
+  "Storage Tank",
+  "Recirculating Pump",
+  "TEST CATEGORY",
+  "Cooling Tower"
+];
+
 /** CUSTOMER HEADERS **/
 const CUSTOMER_HEADERS = [
   "id","customer_uid","customer_first_name","customer_last_name","customer_company_name","customer_email",
@@ -849,31 +881,23 @@ function rebuildOrgList_() {
   if (out.length) lists.getRange(2, 1, out.length, 3).setValues(out);
 }
 function rebuildCategoryList_() {
-  const aSh = getOrCreateSheet_(ZUPER.SHEET_ASSETS_ALL);
-  const last = aSh.getLastRow();
-  if (last < 2) return;
-
-  const hdrs = getHeaders_(aSh);
-  const c_name = hdrs.indexOf("asset_category_name") + 1;
-  const c_uid  = hdrs.indexOf("asset_category_uid") + 1;
-  if (c_name < 1) return;
-
-  const rows = aSh.getRange(2, 1, last - 1, aSh.getLastColumn()).getValues();
-  const map = new Map(); // name -> uid (first seen)
-  for (const row of rows) {
-    const name = String(row[c_name - 1] || "").trim();
-    if (!name) continue;
-    if (!map.has(name)) {
-      const uid = c_uid > 0 ? String(row[c_uid - 1] || "").trim() : "";
-      map.set(name, uid);
-    }
-  }
-  const out = [...map.entries()].map(([name, uid]) => [name, uid]);
+  // Fill Zuper_Lists!D:E from the fixed EQUIPMENT_TYPE_NAMES list.
+  // Column D: category_name, Column E: category_uid (left blank by design).
+  const names = Array.from(new Set(
+    EQUIPMENT_TYPE_NAMES.map(s => String(s || "").trim()).filter(Boolean)
+  ));
+  const out = names.map(n => [n, ""]); // [name, uid(blank)]
 
   const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
-  if (lists.getLastRow() > 1) lists.getRange(2, 4, lists.getLastRow() - 1, 2).clearContent();
-  if (out.length) lists.getRange(2, 4, out.length, 2).setValues(out);
+  // Clear columns D–E (below header) and write the new static list
+  if (lists.getLastRow() > 1) {
+    lists.getRange(2, 4, lists.getLastRow() - 1, 2).clearContent();
+  }
+  if (out.length) {
+    lists.getRange(2, 4, out.length, 2).setValues(out);
+  }
 }
+
 function rebuildInspectionFormList_() {
   // Fill from the static list of names; column G (UID) is left blank
   const names = Array.from(new Set(INSPECTION_FORM_NAMES.map(s => String(s || "").trim()).filter(Boolean)));
