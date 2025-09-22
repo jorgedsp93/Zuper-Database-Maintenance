@@ -1,0 +1,1012 @@
+/** =============================================================================
+ *  ZUPER SHEETS INTEGRATION
+ *  - Customers & Organizations: Full + Incremental sync (GET)
+ *  - Assets_Create: Simplified create UI w/ black/white bold headers + dropdowns
+ *  - Assets_All: Full list of assets (GET), incl. inspection form, mfr/model, etc.
+ *  - Zuper_Lists (hidden): helper lists for dropdowns (orgs, categories, forms)
+ *  - Secrets: ZUPER_DC_REGION, ZUPER_API_KEY, ZUPER_ORG_UID (optional default header)
+ * ==============================================================================*/
+
+/** CONFIG **/
+const ZUPER = {
+  DC_REGION_PROP: "ZUPER_DC_REGION",     // e.g. "staging", "na", "eu", "in"
+  API_KEY_PROP: "ZUPER_API_KEY",
+  ORG_HEADER_PROP: "ZUPER_ORG_UID",      // optional default x-organization header
+
+  LAST_UPDATED_PROP_CUSTOMERS: "ZUPER_LAST_UPDATED_CUSTOMERS_ISO",
+  LAST_UPDATED_PROP_ORGS: "ZUPER_LAST_UPDATED_ORGS_ISO",
+
+  SHEET_CUSTOMERS: "Customers",
+  SHEET_ORGS: "Organizations",
+  SHEET_ASSETS: "Assets_Create",
+  SHEET_ASSETS_ALL: "Assets_All",
+  SHEET_LISTS: "Zuper_Lists",            // hidden helper sheet
+
+  PAGE_SIZE: 1000
+};
+
+/** STATIC: Inspection Forms – fixed list provided */
+const INSPECTION_FORM_NAMES = [
+  "Combustion Analysis",
+  "Vibration Analysis",
+  "HVAC PM - A/C Split Unit Inspection",
+  "HVAC PM - Reach-In Cooler/Under-Counter Cooler Inspection",
+  "HVAC PM - Evaporator Coil Inspection",
+  "HVAC PM - Heat Exchanger – Plate",
+  "HVAC PM - Cascade Refrigeration Inspection",
+  "HVAC PM - Pump Inspection",
+  "Mixer",
+  "HVAC PM - Refrigerated Air Dryer",
+  "HVAC PM -Magnetic Bearing Chiller",
+  "HVAC PM - Odortron",
+  "HVAC PM - Air Handler Inspection",
+  "HVAC PM - Computer Room A/C Unit Inspection",
+  "HVAC PM - Domestic Gas Furnace Inspection",
+  "HVAC PM - Ice Machine",
+  "HVAC PM - Heat Pump Inspection",
+  "HVAC PM - Storage Tank Inspection",
+  "HVAC - Air Curtains",
+  "HVAC PM - Fresh Air Intake Inspection",
+  "HVAC PM - Cooling Tower Inspection",
+  "HVAC PM - Unit Heater Inspection",
+  "HVAC PM - AC Window Unt Inspection",
+  "HVAC PM - Compressor Inspection",
+  "HVAC PM - Booster Heater – Water",
+  "HVAC PM - Roof Top Unit Inspection",
+  "HVAC PM - Plate Heat Exchanger Inspection",
+  "HVAC PM - PTAC Inspection",
+  "HVAC PM - Walk-In Cooler Inspection",
+  "HVAC PM - Boiler Inspection",
+  "HVAC PM - Heat/Energy Recovery Ventilator Inspection",
+  "HVAC PM - Steam Unit Heater",
+  "HVAC PM - Domestic Air Conditioner Inspection",
+  "HVAC PM - Sump Pump Inspection",
+  "HVAC PM - Water Heater Inspection",
+  "HVAC PM - Water Softener Inspection",
+  "HVAC PM - Make-Up Air Unit Inspection",
+  "HVAC PM - Incinerator/Thermal Oxidizer Inspection",
+  "HVAC PM - Centrifugal Service Inspection",
+  "HVAC PM - Hot Water Tank Inspection",
+  "HVAC PM - Pneumatic Controls Inspection",
+  "HVAC PM - Chiller Inspection Report",
+  "HVAC PM - Electric Humidifiers Inspection",
+  "HVAC PM - Air Cooled Chiller Inspection",
+  "HVAC PM - Grease Tray",
+  "HVAC PM - Tube Heater Inspection",
+  "HVAC PM - Refrigerated Rack Inspection",
+  "HVAC PM - DHW Thermostatic Mixing Valve Inspection",
+  "Polarmatic Inspection",
+  "Exhaust Fan Inspections",
+  "Condensing Unit Inspection",
+  "Hydronic Unit Heater Inspection",
+  "Condenser Inspection",
+  "Ecology Unit",
+  "Air Compressor Inspection",
+  "Expansion Tank Inspection",
+  "Roof Supply Fan",
+  "Fan Coils Inspection",
+  "Boiler Inspection form"
+];
+
+/** CUSTOMER HEADERS **/
+const CUSTOMER_HEADERS = [
+  "id","customer_uid","customer_first_name","customer_last_name","customer_company_name","customer_email",
+  "customer_category_uid","customer_category_name","no_of_jobs","customer_tags",
+  "contact_mobile","contact_home","contact_work",
+  "org_uid","org_name","org_email",
+  "addr_street","addr_city","addr_state","addr_zip","addr_country","addr_lat","addr_lng",
+  "bill_street","bill_city","bill_state","bill_zip","bill_country","bill_lat","bill_lng",
+  "ltv","receivables","credits",
+  "is_active","is_portal_enabled","has_card_on_file","do_not_service",
+  "created_at","updated_at"
+];
+
+/** ORGANIZATION HEADERS **/
+const ORG_HEADERS = [
+  "id","organization_uid","organization_name","organization_email","phone",
+  "org_street","org_city","org_state","org_zip","org_country",
+  "bill_street","bill_city","bill_state","bill_zip","bill_country",
+  "is_active","is_portal_enabled","team_uids","created_at","updated_at"
+];
+
+/** ASSETS_Create headers (user-facing) **/
+const ASSET_CREATE_HEADERS = [
+  "Organization (Name – Street)",  // resolves to organization_uid + used as x-organization
+  "Asset Name",                    // -> asset_name
+  "Manufacturer",                  // -> custom field "Manufacturer"
+  "Model",                         // -> custom field "Model"
+  "Serial #",                      // -> asset_serial_number
+  "Equipment Type",                // -> asset_category (UID preferred)
+  "Inspection Form",               // -> asset_inspection_form (by name)
+  "RESULT_status",
+  "RESULT_asset_uid",
+  "RESULT_message"
+];
+
+const ASSET_RATE_MS = 200;
+
+/** Assets_All sheet headers **/
+const ASSETS_ALL_HEADERS = [
+  // identity & status
+  "asset_uid","asset_code","asset_name","asset_status","is_active","is_deleted",
+
+  // category
+  "asset_category_uid","asset_category_name",
+
+  // ownership & quantity
+  "owned_by_customer","asset_quantity",
+
+  // serial & dates
+  "asset_serial_number","purchase_date","warranty_expiry_date","placed_in_service",
+
+  // associations
+  "customer_uid","customer_name","organization_uid","organization_name","property_uid","property_name",
+
+  // address (asset_location preferred, fallback property_address)
+  "location_street","location_city","location_state","location_zip","location_country",
+
+  // custom fields of interest
+  "cf_manufacturer","cf_model","cf_installed_by_us",
+
+  // inspection form
+  "inspection_form_uid","inspection_form_name",
+
+  // created-by + timestamps
+  "created_by_uid","created_by_name","created_by_email","created_at","updated_at"
+];
+
+/** MENU **/
+function onOpen() {
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu("Zuper Sync")
+    .addItem("Set secrets", "zuperSetSecrets")
+    .addSeparator()
+    .addItem("Full sync – Customers", "zuperFullSyncCustomers")
+    .addItem("Incremental – Customers", "zuperIncrSyncCustomers")
+    .addSeparator()
+    .addItem("Full sync – Organizations", "zuperFullSyncOrgs")
+    .addItem("Incremental – Organizations", "zuperIncrSyncOrgs")
+    .addSeparator()
+    .addSubMenu(
+      ui.createMenu("Assets")
+        .addItem("Ensure sheet & dropdowns", "assetsEnsureSheet")
+        .addItem("Refresh dropdowns only", "assetsRefreshDropdowns")
+        .addItem("Validate sheet", "assetsValidateSheet")
+        .addItem("Create selected rows", "assetsCreateSelected")
+        .addItem("Create all pending", "assetsCreateAllPending")
+    )
+    .addSeparator()
+    .addItem("Full sync – Assets (All)", "zuperFullSyncAssetsAll")
+    .addToUi();
+}
+
+/** SECRETS **/
+function zuperSetSecrets() {
+  const ui = SpreadsheetApp.getUi();
+  const dc = ui.prompt("Zuper dc-region", "Example: staging, na, eu, in", ui.ButtonSet.OK_CANCEL);
+  if (dc.getSelectedButton() !== ui.Button.OK) return;
+  const key = ui.prompt("Zuper x-api-key", "Paste your API key", ui.ButtonSet.OK_CANCEL);
+  if (key.getSelectedButton() !== ui.Button.OK) return;
+  const maybeOrg = ui.prompt("Default x-organization header (optional)", "Leave blank unless your tenant requires it", ui.ButtonSet.OK_CANCEL);
+  if (maybeOrg.getSelectedButton() !== ui.Button.OK) return;
+
+  const p = PropertiesService.getScriptProperties();
+  p.setProperty(ZUPER.DC_REGION_PROP, dc.getResponseText().trim());
+  p.setProperty(ZUPER.API_KEY_PROP, key.getResponseText().trim());
+  p.setProperty(ZUPER.ORG_HEADER_PROP, (maybeOrg.getResponseText() || "").trim());
+  ui.alert("Saved. Use the menu to run a sync.");
+}
+
+/** ======================= CUSTOMERS ======================= **/
+function zuperFullSyncCustomers() {
+  const cfg = getCfg_();
+  const sh = getOrCreateSheet_(ZUPER.SHEET_CUSTOMERS);
+  sh.clearContents();
+  writeHeader_(sh, CUSTOMER_HEADERS);
+
+  let page = 1, total = 0;
+  while (true) {
+    const { items, hasMore } = fetchCustomersPage_(cfg, page);
+    if (!items.length) break;
+    appendRows_(sh, items.map(toCustomerRow_));
+    total += items.length;
+    if (!hasMore) break; page++;
+  }
+
+  const latest = getMaxIso_Combined_(sh, CUSTOMER_HEADERS, "updated_at", "created_at");
+  if (latest) PropertiesService.getScriptProperties().setProperty(ZUPER.LAST_UPDATED_PROP_CUSTOMERS, latest);
+  SpreadsheetApp.getActive().toast(`Customers full sync: ${total} rows`);
+}
+function zuperIncrSyncCustomers() {
+  const cfg = getCfg_();
+  const sh = getOrCreateSheet_(ZUPER.SHEET_CUSTOMERS);
+  if (sh.getLastRow() === 0) writeHeader_(sh, CUSTOMER_HEADERS);
+
+  const since = PropertiesService.getScriptProperties().getProperty(ZUPER.LAST_UPDATED_PROP_CUSTOMERS);
+  const filter = since ? { "filter.updated_at_from": since } : {};
+  const uidColIndex = CUSTOMER_HEADERS.indexOf("customer_uid") + 1;
+  const index = buildIndex_(sh, uidColIndex);
+
+  let page = 1, changed = 0, newest = since || "";
+  while (true) {
+    const { items, hasMore } = fetchCustomersPage_(cfg, page, filter);
+    if (!items.length) break;
+    for (const obj of items) {
+      const row = index.get(obj.customer_uid);
+      const values = [toCustomerRow_(obj)];
+      if (row) sh.getRange(row, 1, 1, CUSTOMER_HEADERS.length).setValues(values);
+      else {
+        sh.getRange(sh.getLastRow() + 1, 1, 1, CUSTOMER_HEADERS.length).setValues(values);
+        index.set(obj.customer_uid, sh.getLastRow());
+      }
+      const candidate = obj.updated_at || obj.created_at || "";
+      if (candidate && candidate > newest) newest = candidate;
+      changed++;
+    }
+    if (!hasMore) break; page++;
+  }
+  if (newest) PropertiesService.getScriptProperties().setProperty(ZUPER.LAST_UPDATED_PROP_CUSTOMERS, newest);
+  SpreadsheetApp.getActive().toast(`Customers incremental: ${changed} changes`);
+}
+function fetchCustomersPage_(cfg, page, extraParams) {
+  const qs = buildQs_({ page, count: ZUPER.PAGE_SIZE, sort: "DESC", sort_by: "created_at", ...extraParams });
+  const url = `https://${cfg.host}/api/customers?${qs}`;
+  const json = httpGetJson_(url, cfg.key, cfg.org);
+  const list = json.data || json.results || [];
+  const totalPages = numberOrZero_(json.total_pages) || (list.length < ZUPER.PAGE_SIZE ? page : page + 1);
+  return { items: list.map(mapCustomer_), hasMore: page < totalPages };
+}
+function mapCustomer_(c) {
+  const a = c.customer_address || {};
+  const b = c.customer_billing_address || {};
+  const org = c.customer_organization || {};
+  const acc = c.accounts || {};
+  const cat = c.customer_category || {};
+
+  const aPt = a.point_coordinates?.coordinates, bPt = b.point_coordinates?.coordinates;
+  const aLng = Array.isArray(aPt) ? aPt[0] : "", aLat = Array.isArray(aPt) ? aPt[1] : "";
+  const bLng = Array.isArray(bPt) ? bPt[0] : "", bLat = Array.isArray(bPt) ? bPt[1] : "";
+
+  const tags = Array.isArray(c.customer_tags) ? c.customer_tags.join(", ") : (c.customer_tags || "");
+  const contact = c.customer_contact_no || {};
+  return {
+    id: val(c.id),
+    customer_uid: val(c.customer_uid),
+    customer_first_name: val(c.customer_first_name),
+    customer_last_name: val(c.customer_last_name),
+    customer_company_name: val(c.customer_company_name),
+    customer_email: val(c.customer_email),
+    customer_category_uid: val(cat.category_uid),
+    customer_category_name: val(cat.category_name),
+    no_of_jobs: num(c.no_of_jobs),
+    customer_tags: val(tags),
+    contact_mobile: val(contact.mobile), contact_home: val(contact.home), contact_work: val(contact.work),
+    org_uid: val(org.organization_uid), org_name: val(org.organization_name), org_email: val(org.organization_email),
+    addr_street: val(a.street), addr_city: val(a.city), addr_state: val(a.state), addr_zip: val(a.zip_code), addr_country: val(a.country),
+    addr_lat: aLat, addr_lng: aLng,
+    bill_street: val(b.street), bill_city: val(b.city), bill_state: val(b.state), bill_zip: val(b.zip_code), bill_country: val(b.country),
+    bill_lat: bLat, bill_lng: bLng,
+    ltv: num(acc.ltv), receivables: num(acc.receivables), credits: num(acc.credits),
+    is_active: boolTxt(c.is_active), is_portal_enabled: boolTxt(c.is_portal_enabled), has_card_on_file: boolTxt(c.has_card_on_file), do_not_service: boolTxt(c.do_not_service),
+    created_at: iso(c.created_at), updated_at: iso(c.updated_at)
+  };
+}
+function toCustomerRow_(obj) { return CUSTOMER_HEADERS.map(h => obj[h] ?? ""); }
+
+/** ======================= ORGANIZATIONS ======================= **/
+function zuperFullSyncOrgs() {
+  const cfg = getCfg_();
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ORGS);
+  sh.clearContents();
+  writeHeader_(sh, ORG_HEADERS);
+
+  let page = 1, total = 0;
+  while (true) {
+    const { items, hasMore } = fetchOrganizationsPage_(cfg, page);
+    if (!items.length) break;
+    appendRows_(sh, items.map(toOrgRow_));
+    total += items.length;
+    if (!hasMore) break; page++;
+  }
+  const latest = getMaxIso_(sh, ORG_HEADERS, "updated_at");
+  if (latest) PropertiesService.getScriptProperties().setProperty(ZUPER.LAST_UPDATED_PROP_ORGS, latest);
+  SpreadsheetApp.getActive().toast(`Organizations full sync: ${total} rows`);
+}
+function zuperIncrSyncOrgs() {
+  const cfg = getCfg_();
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ORGS);
+  if (sh.getLastRow() === 0) writeHeader_(sh, ORG_HEADERS);
+
+  const since = PropertiesService.getScriptProperties().getProperty(ZUPER.LAST_UPDATED_PROP_ORGS);
+  const filter = since ? { "filter.updated_at_from": since } : {};
+  const uidColIndex = ORG_HEADERS.indexOf("organization_uid") + 1;
+  const index = buildIndex_(sh, uidColIndex);
+
+  let page = 1, changed = 0, newest = since || "";
+  while (true) {
+    const { items, hasMore } = fetchOrganizationsPage_(cfg, page, filter);
+    if (!items.length) break;
+    for (const obj of items) {
+      const row = index.get(obj.organization_uid);
+      const values = [toOrgRow_(obj)];
+      if (row) sh.getRange(row, 1, 1, ORG_HEADERS.length).setValues(values);
+      else {
+        sh.getRange(sh.getLastRow() + 1, 1, 1, ORG_HEADERS.length).setValues(values);
+        index.set(obj.organization_uid, sh.getLastRow());
+      }
+      const candidate = obj.updated_at || obj.created_at || "";
+      if (candidate && candidate > newest) newest = candidate;
+      changed++;
+    }
+    if (!hasMore) break; page++;
+  }
+  if (newest) PropertiesService.getScriptProperties().setProperty(ZUPER.LAST_UPDATED_PROP_ORGS, newest);
+  SpreadsheetApp.getActive().toast(`Organizations incremental: ${changed} changes`);
+}
+function fetchOrganizationsPage_(cfg, page, extraParams) {
+  const qs = buildQs_({ page, count: ZUPER.PAGE_SIZE, sort: "DESC", sort_by: "created_at", ...extraParams });
+  const url = `https://${cfg.host}/api/organization?${qs}`;
+  const json = httpGetJson_(url, cfg.key, cfg.org);
+  const list = json.data || json.results || json.organizations || [];
+  const totalPages = numberOrZero_(json.total_pages) || (list.length < ZUPER.PAGE_SIZE ? page : page + 1);
+  return { items: list.map(mapOrg_), hasMore: page < totalPages };
+}
+function mapOrg_(o) {
+  const a = o.organization_address || o.address || {};
+  const b = o.organization_billing_address || {};
+  const teams = Array.isArray(o.teams) ? o.teams.map(t => t.uid || t.id || t).join(", ") : "";
+  return {
+    id: val(o.id),
+    organization_uid: val(o.organization_uid || o.uid),
+    organization_name: val(o.organization_name || o.name),
+    organization_email: val(o.organization_email || o.email),
+    phone: val(o.phone || o.primary_phone),
+    org_street: val(a.street), org_city: val(a.city), org_state: val(a.state), org_zip: val(a.zip_code), org_country: val(a.country),
+    bill_street: val(b.street), bill_city: val(b.city), bill_state: val(b.state), bill_zip: val(b.zip_code), bill_country: val(b.country),
+    is_active: boolTxt(o.is_active), is_portal_enabled: boolTxt(o.is_portal_enabled),
+    team_uids: val(teams), created_at: iso(o.created_at), updated_at: iso(o.updated_at)
+  };
+}
+function toOrgRow_(obj) { return ORG_HEADERS.map(h => obj[h] ?? ""); }
+
+/** ======================= ASSETS – Full list → Assets_All ======================= **/
+function zuperFullSyncAssetsAll() {
+  const cfg = getCfg_();
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ASSETS_ALL);
+  sh.clearContents();
+  writeHeader_(sh, ASSETS_ALL_HEADERS);
+
+  let page = 1, total = 0;
+  while (true) {
+    const { items, hasMore } = fetchAssetsPage_(cfg, page);
+    if (!items.length) break;
+    const rows = items.map(mapAssetAll_).map(toAssetsAllRow_);
+    appendRows_(sh, rows);
+    total += rows.length;
+    if (!hasMore) break; page++;
+  }
+
+  // Rebuild dropdown sources after a full assets sync (categories only)
+  ensureListsSheet_();
+  rebuildCategoryList_();
+  rebuildInspectionFormList_(); // uses static list
+
+  SpreadsheetApp.getActive().toast(`Assets_All full sync: ${total} rows`);
+}
+function fetchAssetsPage_(cfg, page, extraParams) {
+  const qs = buildQs_({
+    page, count: ZUPER.PAGE_SIZE, sort: "DESC", sort_by: "created_at",
+    populate_inspection_form: true,
+    ...extraParams
+  });
+  const url = `https://${cfg.host}/api/assets?${qs}`;
+  const json = httpGetJson_(url, cfg.key, cfg.org);
+  const list = json.data || [];
+  const totalPages = numberOrZero_(json.total_pages) || (list.length < ZUPER.PAGE_SIZE ? page : page + 1);
+  return { items: list, hasMore: page < totalPages };
+}
+function mapAssetAll_(a) {
+  const ac = a.asset_category || {};
+  const cust = a.customer || {};
+  const org  = a.organization || {};
+  const prop = a.property || {};
+  const aloc = a.asset_location || {};
+  const paddr = prop.property_address || {};
+
+  const hasLoc = !!(aloc && (aloc.street || aloc.city || aloc.state || aloc.zip_code || aloc.country));
+  const addr = hasLoc ? aloc : paddr;
+
+  const cfs = Array.isArray(a.custom_fields) ? a.custom_fields : [];
+  const cfi = a.custom_field_internal_object || {};
+  const manufacturer = pickCF_(cfs, ["Manufacturer"]) || cfi.asset_manufacturer_1 || "";
+  const model        = pickCF_(cfs, ["Model"])        || cfi.asset_model_1 || "";
+  const installedBy  = pickCF_(cfs, ["Installed By Us (Y/N)","Installed By Us"]) || cfi.asset_installed_by_us__y_n__1 || "";
+
+  const insp = a.asset_inspection_form || {};
+  const createdBy = a.created_by || {};
+  const createdByName = [createdBy.first_name, createdBy.last_name].filter(Boolean).join(" ");
+
+  return cleanupEmpty_({
+    asset_uid: val(a.asset_uid || a.uid || a.id),
+    asset_code: val(a.asset_code),
+    asset_name: val(a.asset_name),
+    asset_status: val(a.asset_status),
+    is_active: boolTxt(a.is_active),
+    is_deleted: boolTxt(a.is_deleted),
+
+    asset_category_uid: val(ac.category_uid),
+    asset_category_name: val(ac.category_name),
+
+    owned_by_customer: boolTxt(a.owned_by_customer),
+    asset_quantity: num(a.asset_quantity),
+
+    asset_serial_number: val(a.asset_serial_number),
+    purchase_date: iso(a.purchase_date),
+    warranty_expiry_date: iso(a.warranty_expiry_date),
+    placed_in_service: iso(a.placed_in_service),
+
+    customer_uid: val(cust.customer_uid || cust.uid || cust.id),
+    customer_name: val(cust.customer_name || [cust.first_name, cust.last_name].filter(Boolean).join(" ") || cust.name),
+
+    organization_uid: val(org.organization_uid || org.uid || org.id),
+    organization_name: val(org.organization_name || org.name),
+
+    property_uid: val(prop.property_uid || prop.uid || prop.id),
+    property_name: val(prop.property_name || prop.name),
+
+    location_street: val(addr.street),
+    location_city: val(addr.city),
+    location_state: val(addr.state),
+    location_zip: val(addr.zip_code),
+    location_country: val(addr.country),
+
+    cf_manufacturer: val(manufacturer),
+    cf_model: val(model),
+    cf_installed_by_us: val(installedBy),
+
+    inspection_form_uid: val(insp.asset_form_uid || insp.inspection_form_uid || ""),
+    inspection_form_name: val(insp.asset_form_name || insp.inspection_form_name || ""),
+
+    created_by_uid: val(createdBy.user_uid),
+    created_by_name: val(createdByName),
+    created_by_email: val(createdBy.email),
+
+    created_at: iso(a.created_at),
+    updated_at: iso(a.updated_at)
+  });
+}
+function toAssetsAllRow_(o) { return ASSETS_ALL_HEADERS.map(h => o[h] ?? ""); }
+function pickCF_(arr, variants) {
+  if (!Array.isArray(arr)) return "";
+  const targets = variants.map(norm_);
+  for (const cf of arr) {
+    if (targets.indexOf(norm_(cf.label)) !== -1) return cf.value ?? "";
+  }
+  return "";
+}
+function norm_(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, ""); }
+
+/** ======================= Assets_Create – UI & dropdowns ======================= **/
+function assetsEnsureSheet() {
+  ensureListsSheet_();
+  rebuildOrgList_();
+  rebuildCategoryList_();
+  rebuildInspectionFormList_(); // from static list
+
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ASSETS);
+  sh.clearContents();
+  writeHeader_(sh, ASSET_CREATE_HEADERS);
+
+  const header = sh.getRange(1, 1, 1, ASSET_CREATE_HEADERS.length);
+  header.setBackground("#000000").setFontColor("#FFFFFF").setFontWeight("bold");
+  sh.setFrozenRows(1);
+
+  applyAssetCreateValidations_(sh);
+  SpreadsheetApp.getActive().toast("Assets_Create ready: headers styled, dropdowns loaded.");
+}
+function assetsRefreshDropdowns() {
+  ensureListsSheet_();
+  rebuildOrgList_();
+  rebuildCategoryList_();
+  rebuildInspectionFormList_();
+
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ASSETS);
+  applyAssetCreateValidations_(sh);
+  SpreadsheetApp.getActive().toast("Assets_Create dropdowns refreshed.");
+}
+function applyAssetCreateValidations_(sh) {
+  const headers = getHeaders_(sh);
+  const orgCol  = headers.indexOf("Organization (Name – Street)") + 1;
+  const typeCol = headers.indexOf("Equipment Type") + 1;
+  const inspCol = headers.indexOf("Inspection Form") + 1;
+
+  const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
+  if (orgCol > 0) {
+    const orgRange = lists.getRange("A2:A");
+    sh.getRange(2, orgCol, sh.getMaxRows(), 1)
+      .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(orgRange, true).setAllowInvalid(false).build());
+  }
+  if (typeCol > 0) {
+    const catRange = lists.getRange("D2:D");
+    sh.getRange(2, typeCol, sh.getMaxRows(), 1)
+      .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(catRange, true).setAllowInvalid(false).build());
+  }
+  if (inspCol > 0) {
+    const inspRange = lists.getRange("F2:F");
+    // allow blank selection; keep values constrained to the fixed list
+    sh.getRange(2, inspCol, sh.getMaxRows(), 1)
+      .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(inspRange, true).setAllowInvalid(true).build());
+  }
+}
+function assetsValidateSheet() {
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ASSETS);
+  const headers = getHeaders_(sh);
+  const needed = [
+    "Organization (Name – Street)","Asset Name","Manufacturer","Model","Serial #","Equipment Type"
+  ];
+  const missing = needed.filter(h => headers.indexOf(h) === -1);
+  if (missing.length) {
+    SpreadsheetApp.getUi().alert("Missing columns: " + missing.join(", "));
+    return;
+  }
+  SpreadsheetApp.getActive().toast("Assets_Create looks good.");
+}
+function assetsCreateSelected() {
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ASSETS);
+  const sel = sh.getActiveRange();
+  if (!sel || sel.getRow() <= 1) {
+    SpreadsheetApp.getUi().alert("Select the rows you want to create (not the header).");
+    return;
+  }
+  const start = Math.max(2, sel.getRow());
+  const end = start + sel.getNumRows() - 1;
+  createAssetRows_(sh, start, end);
+}
+function assetsCreateAllPending() {
+  const sh = getOrCreateSheet_(ZUPER.SHEET_ASSETS);
+  const last = sh.getLastRow();
+  if (last < 2) {
+    SpreadsheetApp.getUi().alert("No data rows in Assets_Create.");
+    return;
+  }
+  createAssetRows_(sh, 2, last);
+}
+
+/** ====== Create loop (per-row x-organization header + property attach) ====== */
+const PROPERTY_CACHE = new Map(); // org_uid -> {property_uid, property_name} or null
+
+function createAssetRows_(sh, rowStart, rowEnd) {
+  const cfg = getCfg_();
+  const headers = getHeaders_(sh);
+
+  // Ensure result columns exist
+  const statusCol = ensureColumn_(sh, headers, "RESULT_status");
+  const uidCol    = ensureColumn_(sh, getHeaders_(sh), "RESULT_asset_uid");
+  const msgCol    = ensureColumn_(sh, getHeaders_(sh), "RESULT_message");
+
+  // Lookup maps
+  const { orgByDisplay }   = readOrgList_();
+  const { catUidByName }   = readCategoryList_();
+  const { inspUidByName }  = readInspectionFormList_(); // UIDs will be blank; names carry the selection
+
+  // Column indices
+  const orgCol   = headers.indexOf("Organization (Name – Street)") + 1;
+  const nameCol  = headers.indexOf("Asset Name") + 1;
+  const mfgCol   = headers.indexOf("Manufacturer") + 1;
+  const modelCol = headers.indexOf("Model") + 1;
+  const serialCol= headers.indexOf("Serial #") + 1;
+  const typeCol  = headers.indexOf("Equipment Type") + 1;
+  const inspCol  = headers.indexOf("Inspection Form") + 1;
+
+  for (let r = rowStart; r <= rowEnd; r++) {
+    // skip already created
+    const curStatus = String(sh.getRange(r, statusCol).getValue() || "");
+    if (curStatus === "CREATED") continue;
+
+    const rowVals = sh.getRange(r, 1, 1, sh.getLastColumn()).getValues()[0];
+    const orgDisplay   = String(rowVals[orgCol - 1] || "").trim();
+    const assetName    = String(rowVals[nameCol - 1] || "").trim();
+    const manufacturer = String(rowVals[mfgCol - 1] || "").trim();
+    const model        = String(rowVals[modelCol - 1] || "").trim();
+    const serial       = String(rowVals[serialCol - 1] || "").trim();
+    const catName      = String(rowVals[typeCol - 1] || "").trim();
+    const inspName     = inspCol > 0 ? String(rowVals[inspCol - 1] || "").trim() : "";
+
+    const errs = [];
+    if (!orgDisplay) errs.push("Organization");
+    if (!assetName)  errs.push("Asset Name");
+    if (!catName)    errs.push("Equipment Type");
+
+    const org = orgByDisplay.get(orgDisplay) || { uid: "", street: "" };
+    if (!org.uid) errs.push("Organization (unmatched)");
+    if (errs.length) { writeResult_(sh, r, statusCol, uidCol, msgCol, "ERROR", "", "Missing/invalid: " + errs.join(", ")); continue; }
+
+    // Resolve category (UID preferred)
+    const categoryUid  = catUidByName.get(catName) || "";
+
+    // Auto-pick the (single) property for this organization
+    const prop = getFirstPropertyForOrgCached_(cfg, org.uid);
+    const propUid = prop?.property_uid || "";
+    const propName = prop?.property_name || "";
+
+    // asset_code: {asset_name} - {org_street}
+    const asset_code = assetName + (org.street ? " - " + org.street : "");
+
+    // Build base payload
+    const base = {
+      asset_name: assetName,
+      asset_code,
+      asset_serial_number: serial,
+      asset_category: categoryUid || catName,
+      organization_uid: org.uid,
+      property_uid: propUid,
+      property_name: propName,
+      cf_manufacturer: manufacturer,
+      cf_model: model
+    };
+
+    // Attempt POST with several inspection-form shapes (name-first)
+    const orgHeaderForThisRow = org.uid || cfg.org || "";
+    const tryForms = {
+      uid: inspUidByName.get(inspName) || "",    // likely blank (we only have names)
+      name: inspName || ""
+    };
+
+    try {
+      const { response, shape } = postAssetWithFallbacks_(cfg, orgHeaderForThisRow, base, tryForms);
+      const data = response?.data || response?.asset || response || {};
+      const assetUid = data.asset_uid || data.uid || data.id || "";
+
+      writeResult_(sh, r, statusCol, uidCol, msgCol, "CREATED", assetUid,
+        `OK (x-org: ${orgHeaderForThisRow || "none"}, prop: ${propUid || "none"}, form-shape: ${shape}, code: ${asset_code})`);
+      Utilities.sleep(ASSET_RATE_MS);
+    } catch (e2) {
+      writeResult_(sh, r, statusCol, uidCol, msgCol, "ERROR", "", String(e2 && e2.message ? e2.message : e2));
+    }
+  }
+}
+
+/** Try several inspection-form body shapes for maximum compatibility */
+function postAssetWithFallbacks_(cfg, orgHeader, base, forms) {
+  const bodies = [];
+
+  // Compose base asset object (organization + property included)
+  const baseAsset = composeBaseAsset_(base);
+
+  // 1) Preferred: asset_inspection_form as object {asset_form_name}
+  if (forms.name) {
+    const a1 = deepClone_(baseAsset);
+    a1.asset_inspection_form = { asset_form_name: forms.name };
+    bodies.push({ body: { asset: cleanupEmpty_(a1) }, tag: "obj:name" });
+  }
+
+  // 2) Alternate: top-level 'asset_form_name'
+  if (forms.name) {
+    const a2 = deepClone_(baseAsset);
+    a2.asset_form_name = forms.name;
+    bodies.push({ body: { asset: cleanupEmpty_(a2) }, tag: "field:asset_form_name" });
+  }
+
+  // 3) Fallback: asset_inspection_form as plain string (name)
+  if (forms.name) {
+    const a3 = deepClone_(baseAsset);
+    a3.asset_inspection_form = forms.name;
+    bodies.push({ body: { asset: cleanupEmpty_(a3) }, tag: "string:name" });
+  }
+
+  // 4) If we ever have a UID, try object {asset_form_uid}
+  if (forms.uid) {
+    const a4 = deepClone_(baseAsset);
+    a4.asset_inspection_form = { asset_form_uid: forms.uid };
+    bodies.push({ body: { asset: cleanupEmpty_(a4) }, tag: "obj:uid" });
+  }
+
+  // 5) As last resort: no inspection form
+  bodies.push({ body: { asset: cleanupEmpty_(deepClone_(baseAsset)) }, tag: "no-form" });
+
+  let lastErr = null;
+  for (const variant of bodies) {
+    try {
+      const res = httpPostJson_WithOrgHeader_(`https://${cfg.host}/api/assets`, cfg.key, orgHeader, variant.body);
+      return { response: res, shape: variant.tag };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("POST failed for all inspection-form shapes");
+}
+
+function composeBaseAsset_(o) {
+  const custom_fields = [];
+  if (o.cf_manufacturer) custom_fields.push({ label: "Manufacturer", value: o.cf_manufacturer });
+  if (o.cf_model)        custom_fields.push({ label: "Model",        value: o.cf_model });
+
+  const asset = cleanupEmpty_({
+    asset_code: o.asset_code,
+    asset_name: o.asset_name,
+    asset_serial_number: o.asset_serial_number,
+    asset_category: o.asset_category,
+    organization: o.organization_uid,          // some tenants ignore body; header controls org
+    property: o.property_uid || o.property_name, // send UID if we have it; name as fallback
+    property_uid: o.property_uid,               // alternate key, just in case
+    custom_fields: custom_fields.length ? custom_fields : undefined
+  });
+  return asset;
+}
+
+/** Fetch any property for an organization (cached) */
+function getFirstPropertyForOrgCached_(cfg, orgUid) {
+  if (!orgUid) return null;
+  if (PROPERTY_CACHE.has(orgUid)) return PROPERTY_CACHE.get(orgUid);
+  const prop = fetchFirstPropertyForOrg_(cfg, orgUid);
+  PROPERTY_CACHE.set(orgUid, prop);
+  return prop;
+}
+function fetchFirstPropertyForOrg_(cfg, orgUid) {
+  // Try documented endpoint /api/property with both limit and count for safety
+  const qs = buildQs_({ page: 1, limit: 1, count: 1, "filter.organization": orgUid, "filter.is_deleted": false });
+  const url = `https://${cfg.host}/api/property?${qs}`;
+  try {
+    const json = httpGetJson_(url, cfg.key, orgUid); // scope by the org header
+    const list = json.data || json.results || json.properties || [];
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const p = list[0];
+    return {
+      property_uid: String(p.property_uid || p.uid || p.id || "").trim(),
+      property_name: String(p.property_name || p.name || "").trim()
+    };
+  } catch (e) {
+    // If the endpoint name ever differs, silently return null and creation will proceed without property
+    return null;
+  }
+}
+
+/** ======================= Zuper_Lists (hidden) ======================= **/
+// Layout:
+//   A: org_display ("{organization_name} – {org_street}")
+//   B: organization_uid
+//   C: org_street
+//   D: category_name
+//   E: category_uid
+//   F: inspection_form_name
+//   G: inspection_form_uid
+function ensureListsSheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName(ZUPER.SHEET_LISTS);
+  if (!sh) { sh = ss.insertSheet(ZUPER.SHEET_LISTS); sh.hideSheet(); }
+  const headers = ["org_display","organization_uid","org_street","category_name","category_uid","inspection_form_name","inspection_form_uid"];
+  sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+}
+function rebuildOrgList_() {
+  const orgSh = getOrCreateSheet_(ZUPER.SHEET_ORGS);
+  const last = orgSh.getLastRow();
+  if (last < 2) return;
+
+  const hdrs = getHeaders_(orgSh);
+  const c_uid = hdrs.indexOf("organization_uid") + 1;
+  const c_name = hdrs.indexOf("organization_name") + 1;
+  const c_street = hdrs.indexOf("org_street") + 1;
+  if (c_uid < 1 || c_name < 1 || c_street < 1) return;
+
+  const rows = orgSh.getRange(2, 1, last - 1, orgSh.getLastColumn()).getValues();
+  const out = [];
+  const seen = new Set();
+
+  for (const row of rows) {
+    const uid = String(row[c_uid - 1] || "").trim();
+    const name = String(row[c_name - 1] || "").trim();
+    const street = String(row[c_street - 1] || "").trim();
+    if (!uid || !name) continue;
+    const display = street ? `${name} – ${street}` : name;
+    const key = display + "|" + uid;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push([display, uid, street]);
+  }
+
+  const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
+  if (lists.getLastRow() > 1) lists.getRange(2, 1, lists.getLastRow() - 1, 3).clearContent();
+  if (out.length) lists.getRange(2, 1, out.length, 3).setValues(out);
+}
+function rebuildCategoryList_() {
+  const aSh = getOrCreateSheet_(ZUPER.SHEET_ASSETS_ALL);
+  const last = aSh.getLastRow();
+  if (last < 2) return;
+
+  const hdrs = getHeaders_(aSh);
+  const c_name = hdrs.indexOf("asset_category_name") + 1;
+  const c_uid  = hdrs.indexOf("asset_category_uid") + 1;
+  if (c_name < 1) return;
+
+  const rows = aSh.getRange(2, 1, last - 1, aSh.getLastColumn()).getValues();
+  const map = new Map(); // name -> uid (first seen)
+  for (const row of rows) {
+    const name = String(row[c_name - 1] || "").trim();
+    if (!name) continue;
+    if (!map.has(name)) {
+      const uid = c_uid > 0 ? String(row[c_uid - 1] || "").trim() : "";
+      map.set(name, uid);
+    }
+  }
+  const out = [...map.entries()].map(([name, uid]) => [name, uid]);
+
+  const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
+  if (lists.getLastRow() > 1) lists.getRange(2, 4, lists.getLastRow() - 1, 2).clearContent();
+  if (out.length) lists.getRange(2, 4, out.length, 2).setValues(out);
+}
+function rebuildInspectionFormList_() {
+  // Fill from the static list of names; column G (UID) is left blank
+  const names = Array.from(new Set(INSPECTION_FORM_NAMES.map(s => String(s || "").trim()).filter(Boolean)));
+  const out = names.map(n => [n, ""]); // [name, uid(blank)]
+
+  const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
+  // Clear columns F–G except header
+  if (lists.getLastRow() > 1) lists.getRange(2, 6, lists.getLastRow() - 1, 2).clearContent();
+  if (out.length) lists.getRange(2, 6, out.length, 2).setValues(out);
+}
+function readOrgList_() {
+  const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
+  const last = lists.getLastRow();
+  const out = new Map(); // display -> {uid, street}
+  if (last < 2) return { orgByDisplay: out };
+  const vals = lists.getRange(2, 1, last - 1, 3).getValues();
+  for (const [display, uid, street] of vals) {
+    const d = String(display || "").trim();
+    if (!d) continue;
+    out.set(d, { uid: String(uid || "").trim(), street: String(street || "").trim() });
+  }
+  return { orgByDisplay: out };
+}
+function readCategoryList_() {
+  const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
+  const last = lists.getLastRow();
+  const catUidByName = new Map(); // name -> uid
+  if (last < 2) return { catUidByName };
+  const vals = lists.getRange(2, 4, last - 1, 2).getValues();
+  for (const [name, uid] of vals) {
+    const n = String(name || "").trim();
+    if (!n) continue;
+    catUidByName.set(n, String(uid || "").trim());
+  }
+  return { catUidByName };
+}
+function readInspectionFormList_() {
+  const lists = getOrCreateSheet_(ZUPER.SHEET_LISTS);
+  const last = lists.getLastRow();
+  const inspUidByName = new Map(); // name -> uid (blank in our static list, but map still helpful)
+  if (last < 2) return { inspUidByName };
+  const vals = lists.getRange(2, 6, last - 1, 2).getValues();
+  for (const [name, uid] of vals) {
+    const n = String(name || "").trim();
+    if (!n) continue;
+    inspUidByName.set(n, String(uid || "").trim());
+  }
+  return { inspUidByName };
+}
+
+/** ======================= HTTP HELPERS ======================= **/
+function httpGetJson_(url, apiKey, orgUid) {
+  const headers = { accept: "application/json", "content-type": "application/json", "x-api-key": apiKey };
+  if (orgUid) headers["x-organization"] = orgUid;
+
+  const res = UrlFetchApp.fetch(url, { method: "get", headers, muteHttpExceptions: true });
+  const code = res.getResponseCode();
+  const text = res.getContentText() || "";
+  const ct = String(res.getHeaders()["Content-Type"] || "");
+  if (code !== 200) throw new Error(`HTTP ${code} at ${url}\n${text.slice(0, 800)}`);
+  if (!ct.toLowerCase().includes("application/json") || text.trim().startsWith("<")) {
+    throw new Error(`Expected JSON at ${url} but got ${ct}\n${text.slice(0, 500)}`);
+  }
+  return JSON.parse(text);
+}
+function httpPostJson_WithOrgHeader_(url, apiKey, orgUidHeader, bodyObj) {
+  const headers = { accept: "application/json", "content-type": "application/json", "x-api-key": apiKey };
+  // Use per-row x-organization header if provided; else fall back to default secret
+  if (orgUidHeader) headers["x-organization"] = orgUidHeader;
+
+  const res = UrlFetchApp.fetch(url, { method: "post", headers, payload: JSON.stringify(bodyObj), muteHttpExceptions: true });
+  const code = res.getResponseCode();
+  const text = res.getContentText() || "";
+  const ok = (code === 200 || code === 201);
+  if (!ok) throw new Error(`POST ${code} at ${url}\n${text.slice(0, 1200)}`);
+  try { return JSON.parse(text); } catch (e) { return { type: "success", raw: text }; }
+}
+
+/** ======================= SHEET HELPERS ======================= **/
+function getOrCreateSheet_(name) {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName(name);
+  if (!sh) sh = ss.insertSheet(name);
+  return sh;
+}
+function writeHeader_(sheet, headers) {
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  sheet.setFrozenRows(1);
+}
+function appendRows_(sheet, rows) {
+  if (!rows.length) return;
+  sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+}
+function buildIndex_(sheet, keyColIndex) {
+  const map = new Map();
+  const last = sheet.getLastRow();
+  if (last < 2) return map;
+  const data = sheet.getRange(2, 1, last - 1, sheet.getLastColumn()).getValues();
+  for (let i = 0; i < data.length; i++) {
+    const k = data[i][keyColIndex - 1];
+    if (k) map.set(k, i + 2);
+  }
+  return map;
+}
+function getMaxIso_(sheet, headers, isoColName) {
+  const col = headers.indexOf(isoColName) + 1;
+  if (col < 1) return "";
+  const last = sheet.getLastRow();
+  if (last < 2) return "";
+  const vals = sheet.getRange(2, col, last - 1, 1).getValues().flat();
+  return vals.reduce((m, v) => v && v > m ? v : m, "");
+}
+function getMaxIso_Combined_(sheet, headers, updatedCol, createdCol) {
+  const uCol = headers.indexOf(updatedCol) + 1;
+  const cCol = headers.indexOf(createdCol) + 1;
+  const last = sheet.getLastRow();
+  if (last < 2) return "";
+  const uVals = uCol > 0 ? sheet.getRange(2, uCol, last - 1, 1).getValues().flat() : [];
+  const cVals = cCol > 0 ? sheet.getRange(2, cCol, last - 1, 1).getValues().flat() : [];
+  let maxIso = "";
+  for (let i = 0; i < (last - 1); i++) {
+    const u = uVals[i] || "";
+    const c = cVals[i] || "";
+    const cand = u || c;
+    if (cand && cand > maxIso) maxIso = cand;
+  }
+  return maxIso;
+}
+function getHeaders_(sh) {
+  const lastCol = sh.getLastColumn() || 1;
+  return sh.getRange(1, 1, 1, lastCol).getValues()[0].map(x => String(x || ""));
+}
+function ensureColumn_(sh, headers, name) {
+  let idx = headers.indexOf(name) + 1;
+  if (idx > 0) return idx;
+  const col = headers.length + 1;
+  sh.getRange(1, col).setValue(name);
+  return col;
+}
+function writeResult_(sh, row, statusCol, uidCol, msgCol, status, uid, msg) {
+  sh.getRange(row, statusCol).setValue(status);
+  sh.getRange(row, uidCol).setValue(uid || "");
+  sh.getRange(row, msgCol).setValue(msg || "");
+}
+
+/** ======================= UTILS ======================= **/
+function getCfg_() {
+  const p = PropertiesService.getScriptProperties();
+  const region = p.getProperty(ZUPER.DC_REGION_PROP);
+  const key = p.getProperty(ZUPER.API_KEY_PROP);
+  const org = p.getProperty(ZUPER.ORG_HEADER_PROP); // default header (optional)
+  if (!region || !key) throw new Error("Secrets not set. Use Zuper Sync → Set secrets first.");
+  return { host: `${region}.zuperpro.com`, key, org };
+}
+const val = v => v == null ? "" : v;
+const num = v => (v === "" || v == null) ? "" : (typeof v === "number" ? v : Number(v));
+const boolTxt = v => v === true ? "TRUE" : v === false ? "FALSE" : "";
+const iso = v => v ? new Date(v).toISOString() : "";
+const numberOrZero_ = v => { const n = Number(v); return isFinite(n) ? n : 0; };
+function buildQs_(params) {
+  return Object.entries(params)
+    .filter(([_, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join("&");
+}
+function cleanupEmpty_(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null || v === "") continue;
+    if (Array.isArray(v) && v.length === 0) continue;
+    if (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0) continue;
+    out[k] = v;
+  }
+  return out;
+}
+function deepClone_(o){ return JSON.parse(JSON.stringify(o)); }
